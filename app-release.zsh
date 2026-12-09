@@ -32,8 +32,10 @@ Options:
   --build <n>       Use this build number instead of the next one.
   --mac-only        Only the Mac app.
   --ios-only        Only the iPhone/iPad app.
-  --dry-run         Archive and check signing only: no build bump, no
-                    upload, no commit.
+  --test            Only run the app's tests (TEST_COMMAND in release.conf):
+                    no archive, no upload, no commit.
+  --dry-run         Run the tests, archive and check signing: no build
+                    bump, no upload, no commit.
   --example         Print a starter release.conf and exit.
   -h, --help        Show this help.
 
@@ -79,6 +81,7 @@ die() { echo "$*" >&2; exit 1; }
 
 APP_DIR=""
 dry_run=0
+tests_only=0
 new_version=""
 new_build=""
 only_platform=""
@@ -86,6 +89,7 @@ only_platform=""
 while (( $# > 0 )); do
   case "$1" in
     --dry-run) dry_run=1; shift ;;
+    --test) tests_only=1; shift ;;
     --mac-only) only_platform=macOS; shift ;;
     --ios-only) only_platform=iOS; shift ;;
     --version) new_version="${2:?--version needs a value like 0.8}"; shift 2 ;;
@@ -142,6 +146,17 @@ cd "$APP_DIR"
 [[ -d "$PROJECT" ]] || die "Error: $PROJECT not found in $APP_DIR."
 [[ -f "$CHANGELOG" ]] || die "Error: $CHANGELOG not found in $APP_DIR."
 PBXPROJ="$PROJECT/project.pbxproj"
+
+if (( tests_only )); then
+  (( ${#TEST_COMMAND} > 0 )) || die "$APP_NAME has no tests set up (TEST_COMMAND in release.conf is empty)."
+  if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  fi
+  echo "==> Running $APP_NAME tests: ${TEST_COMMAND[*]}"
+  "${TEST_COMMAND[@]}"
+  echo "Tests passed. Nothing was archived or uploaded."
+  exit 0
+fi
 
 platforms=("${PLATFORMS[@]}")
 if [[ -n $only_platform ]]; then
