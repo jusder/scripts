@@ -70,6 +70,46 @@ push_repo() {
   fi
 }
 
+pull_repo() {
+  local repo="$1"
+  local branch="$2"
+  local upstream="$3"
+
+  echo "Fetching $upstream..."
+  if ! git -C "$repo" fetch 2>/dev/null; then
+    echo "Failed: could not fetch from remote"
+    (( failed++ ))
+    return 1
+  fi
+
+  local behind ahead
+  behind="$(git -C "$repo" rev-list --count HEAD..@{u} 2>/dev/null)"
+  ahead="$(git -C "$repo" rev-list --count @{u}..HEAD 2>/dev/null)"
+
+  if (( behind > 0 && ahead > 0 )); then
+    echo "Skipped: diverged from remote ($ahead ahead, $behind behind). Resolve manually."
+    (( skipped++ ))
+    return 1
+  elif (( behind == 0 )); then
+    if (( ahead > 0 )); then
+      echo "Nothing to pull ($ahead local commit(s) not pushed yet)."
+    else
+      echo "Already up to date."
+    fi
+    (( completed++ ))
+    return 0
+  fi
+
+  echo "Pulling $behind commit(s) into $branch from $upstream..."
+  if git -C "$repo" pull --ff-only; then
+    (( completed++ ))
+  else
+    echo "Failed: pull did not complete"
+    (( failed++ ))
+    return 1
+  fi
+}
+
 commit_changes() {
   local repo="$1"
   local rel="$2"
@@ -155,7 +195,14 @@ handle_repo() {
     return
   fi
 
-  has_changes="$(git -C "$repo" status --porcelain)"
+  # Untracked files don't block a fast-forward pull or a push (git refuses on its
+  # own if a pull would overwrite one), so only changes to tracked files count.
+  # commit-push still offers to commit new files.
+  if [[ "$MODE" == "commit-push" ]]; then
+    has_changes="$(git -C "$repo" status --porcelain)"
+  else
+    has_changes="$(git -C "$repo" status --porcelain --untracked-files=no)"
+  fi
 
   if [[ -n "$has_changes" ]]; then
     if [[ "$MODE" == "commit-push" ]]; then
@@ -164,21 +211,25 @@ handle_repo() {
       local stash_choice
       read -r "stash_choice?Local changes present. Stash, pull, then unstash? [y/N] " </dev/tty
       if [[ "${stash_choice:l}" == "y" ]]; then
+        # Note the newest stash first: `git stash push` succeeds without saving
+        # anything when there is nothing to stash, and popping then would bring
+        # back an older, unrelated stash.
+        local stash_before stash_after
+        stash_before="$(git -C "$repo" rev-parse -q --verify refs/stash 2>/dev/null)"
         if ! git -C "$repo" stash push -m "sync-script auto-stash"; then
           echo "Failed: could not stash changes"
           (( failed++ ))
           return
         fi
-        echo "Pulling $branch from $upstream..."
-        if git -C "$repo" pull --ff-only; then
-          (( completed++ ))
+        stash_after="$(git -C "$repo" rev-parse -q --verify refs/stash 2>/dev/null)"
+        pull_repo "$repo" "$branch" "$upstream"
+        if [[ -n "$stash_after" && "$stash_after" != "$stash_before" ]]; then
+          echo "Restoring stash..."
+          if ! git -C "$repo" stash pop; then
+            echo "Warning: stash pop failed — run 'git stash pop' manually in $rel"
+          fi
         else
-          echo "Failed: pull did not complete"
-          (( failed++ ))
-        fi
-        echo "Restoring stash..."
-        if ! git -C "$repo" stash pop; then
-          echo "Warning: stash pop failed — run 'git stash pop' manually in $rel"
+          echo "Nothing was stashed, so nothing to restore."
         fi
         return
       else
@@ -197,13 +248,7 @@ handle_repo() {
 
   case "$MODE" in
     pull)
-      echo "Pulling $branch from $upstream..."
-      if git -C "$repo" pull --ff-only; then
-        (( completed++ ))
-      else
-        echo "Failed: pull did not complete"
-        (( failed++ ))
-      fi
+      pull_repo "$repo" "$branch" "$upstream"
       ;;
     push|commit-push)
       push_repo "$repo" "$branch" "$upstream"
@@ -218,7 +263,9 @@ while IFS= read -r gitdir; do
   if is_target_repo "$origin"; then
     handle_repo "$repo"
   fi
-done < <(find "$ROOT" -name .git -type d -prune)
+done < <(find "$ROOT" -maxdepth 4 \
+  \( -name node_modules -o -name build -o -name .build -o -name DerivedData -o -name Pods \) -prune \
+  -o -name .git -type d -print -prune)
 
 if (( found == 0 )); then
   echo "No target repos found under $ROOT."
