@@ -58,7 +58,7 @@ PLATFORMS=(iOS)
 
 # Run before archiving; the release stops if it fails. Leave empty to skip.
 TEST_COMMAND=(xcodebuild test -project MyApp.xcodeproj -scheme MyApp
-              -destination "platform=iOS Simulator,name=iPhone 17 Pro" -quiet)
+              -destination "platform=iOS Simulator,name=iPhone 17" -quiet)
 # TEST_COMMAND=(swift test --package-path Packages/MyCore --quiet)
 # TEST_COMMAND=()
 
